@@ -1,0 +1,12 @@
+{
+  "name": "forest-integration-plugin",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Plant Forest trees for time tracked in Super Productivity",
+  "scripts": {
+    "pack": "node scripts/pack.mjs"
+  },
+  "engines": {
+    "node": ">=20.15.0"
+  }
+}

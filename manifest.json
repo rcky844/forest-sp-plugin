@@ -1,0 +1,31 @@
+{
+  "id": "forest-integration",
+  "name": "Forest Integration",
+  "version": "1.0.0",
+  "manifestVersion": 1,
+  "minSupVersion": "19.3.0",
+  "description": "Plants a Forest tree for the time tracked on completed Super Productivity tasks.",
+  "author": "Ricky Cheung",
+  "hooks": ["taskComplete"],
+  "permissions": [
+    "getTasks",
+    "showSnack",
+    "openDialog",
+    "persistDataSynced",
+    "loadSyncedData",
+    "getSecret",
+    "setSecret",
+    "deleteSecret",
+    "http",
+    "nodeExecution"
+  ],
+  "allowedHosts": ["c88fef96.forestapp.cc"],
+  "dataSharing": [
+    {
+      "recipient": "Forest (Seekrtech)",
+      "hosts": ["c88fef96.forestapp.cc"],
+      "data": ["credentials", "timeTracked", "taskTitles"]
+    }
+  ],
+  "icon": "icon.svg"
+}
