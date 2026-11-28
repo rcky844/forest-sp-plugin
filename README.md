@@ -13,7 +13,12 @@ a task in Super Productivity. The request format follows the unofficial
   tracked** time is planted, so repeated completions do not create duplicate
   trees. The last synced amount is kept in Super Productivity's synced plugin
   data.
-- A task's context menu also has **Plant tree in Forest** for manual syncing.
+- Only **parent tasks** are synced. Super Productivity already includes subtask
+  time in the parent task's total, so planting trees for tasks inside a parent
+  would double-count that time in Forest. Neither auto-plant nor the manual
+  menu entry plants trees for subtasks.
+- A parent task's context menu also has **Plant tree in Forest** for manual
+  syncing.
 - Task titles can be sent as the tree note; this can be turned off in settings.
 
 ## Setup

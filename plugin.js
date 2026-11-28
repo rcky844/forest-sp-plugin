@@ -4,9 +4,10 @@
 // endpoints, request body and remember_token cookie, implemented with the
 // PluginAPI so it can run inside Super Productivity.
 //
-// Flow: a task is tracked in Super Productivity -> the task is completed ->
-// a Forest tree is planted for the time tracked on that task. Completing the
-// same task again only plants the extra time tracked since the last sync.
+// Flow: a parent task is tracked in Super Productivity -> the task is
+// completed -> a Forest tree is planted for the time tracked on that task.
+// Completing the same task again only plants the extra time tracked since the
+// last sync. Subtasks are not synced; only their parent task is.
 
 const FOREST_API = 'https://c88fef96.forestapp.cc/api/v1';
 const SETTINGS_KEY = 'settings';
@@ -239,6 +240,15 @@ async function plantForTrackedTime(task, { manual = false } = {}) {
 
   if (!manual && !settings.autoPlantOnComplete) return;
   if (!task || typeof task.timeSpent !== 'number') return;
+
+  // Super Productivity already folds subtask time into the parent's timeSpent.
+  // Planting for subtasks as well would double-count that time in Forest.
+  if (task.parentId) {
+    if (manual) {
+      snack('Only parent tasks are synced to Forest, not tasks inside them.', 'INFO');
+    }
+    return;
+  }
 
   const token = await getToken();
   if (!token) {
@@ -510,7 +520,7 @@ if (typeof PluginAPI.registerTaskContextMenuEntry === 'function') {
     id: 'forest-plant-tree',
     label: 'Plant tree in Forest',
     icon: 'park',
-    showFor: ['TASK', 'SUBTASK'],
+    showFor: ['TASK'],
     onClick: async ({ taskId }) => {
       const task = await findTask(taskId);
       await plantForTrackedTime(task, { manual: true });

@@ -1,7 +1,7 @@
 {
   "id": "forest-integration",
   "name": "Forest Integration",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "manifestVersion": 1,
   "minSupVersion": "19.3.0",
   "description": "Plants a Forest tree for the time tracked on completed Super Productivity tasks.",
