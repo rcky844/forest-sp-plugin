@@ -35,21 +35,27 @@ a task in Super Productivity. The request format follows the unofficial
    cookies from normal renderer requests; Node performs those requests instead.
    Without this permission the plugin loads but cannot reach Forest.
 5. Optional settings: minimum tracked minutes before a tree is planted (default
-   1), Forest tag ID (default `0`, no tag), tree type GID (default `114`,
-   Wishing Flower), auto-plant on completion, and including the task title in
-   the tree note.
+   1), Forest tag ID (default `0`, no tag), the tree type picked from your
+   unlocked trees (default `114`, Wishing Flower), auto-plant on completion,
+   and including the task title in the tree note.
 
 The token is stored with `PluginAPI.setSecret`, so it stays on that device and
 is not synced, exported or backed up. Enter it again on each device. The other
 settings and the last-synced amounts are synced with your Super Productivity
-data.
+data. Requests send the token as a `remember_token` cookie, matching the Python
+client.
+
+The **Unlocked tree** dropdown is filled from
+`GET /api/v1/tree_types/unlocked` using the token in the settings dialog;
+changing the token refreshes the list. A **Custom tree GID** field is available
+as an override.
 
 ## Platform notes
 
 - **Desktop** is the recommended platform (Node handles the auth cookie).
 - **Mobile/native** uses the plugin HTTP bridge, which can send headers
   natively; this depends on the platform's HTTP implementation.
-- The **web app** cannot reliably send a `Cookie` header from JavaScript, so
+- The **web app** cannot reliably set a `Cookie` header from JavaScript, so
   Forest API calls are likely to fail there. Use the desktop app instead.
 
 Forest's API is unofficial and may change. This plugin is not affiliated with

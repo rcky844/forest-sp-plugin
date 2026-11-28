@@ -9,7 +9,6 @@
 // same task again only plants the extra time tracked since the last sync.
 
 const FOREST_API = 'https://c88fef96.forestapp.cc/api/v1';
-const EXTENSION_ORIGIN = 'chrome-extension://kjacjjdnoddnpbbcjilcajfhhbdhkpgk';
 const SETTINGS_KEY = 'settings';
 const PLANTS_KEY = 'plants';
 const TOKEN_SECRET = 'rememberToken';
@@ -60,7 +59,7 @@ function normalizeSettings(stored) {
     tagId: clampInt(value.tagId ?? DEFAULT_SETTINGS.tagId, 0, 100000, 0),
     treeTypeGid: clampInt(
       value.treeTypeGid ?? DEFAULT_TREE_TYPE_GID,
-      1,
+      0,
       100000,
       DEFAULT_TREE_TYPE_GID,
     ),
@@ -98,10 +97,10 @@ const getToken = () =>
     ? PluginAPI.getSecret(TOKEN_SECRET)
     : Promise.resolve(null);
 
-// Node's HTTP client is used on desktop: the host deliberately strips Cookie
-// headers from renderer requests, while the Forest API authenticates with a
+// Node's HTTP client is used on desktop: the host deliberately strips auth
+// headers from renderer requests, while the Forest API authenticates with the
 // remember_token cookie. `require('https')` also makes the host run this in a
-// spawned Node process, where fetch/https are available.
+// spawned Node process.
 const NODE_REQUEST = `
   const [url, method, token, body] = args;
   const https = require('https');
@@ -110,8 +109,7 @@ const NODE_REQUEST = `
     const headers = {
       Accept: 'application/json',
       'Content-Type': 'application/json',
-      Cookie: 'remember_token=' + token,
-      Origin: '${EXTENSION_ORIGIN}'
+      Cookie: 'remember_token=' + token
     };
     if (payload !== null) headers['Content-Length'] = Buffer.byteLength(payload);
     const req = https.request(url, { method: method, headers: headers }, (res) => {
@@ -137,12 +135,27 @@ function shortError(error) {
 }
 
 function apiError(data) {
-  if (typeof data === 'string') return data.slice(0, 180);
+  if (typeof data === 'string' && data) return data.slice(0, 180);
   if (data && typeof data === 'object') {
-    const value = data.error ?? data.message ?? data.errors ?? JSON.stringify(data);
-    return String(typeof value === 'string' ? value : JSON.stringify(value)).slice(0, 180);
+    const value = data.error ?? data.message ?? data.errors;
+    if (value !== undefined && value !== null) {
+      return String(typeof value === 'string' ? value : JSON.stringify(value)).slice(0, 180);
+    }
+    return JSON.stringify(data).slice(0, 180);
   }
-  return 'request failed';
+  return 'no response body';
+}
+
+function requestError(message) {
+  return new Error(message);
+}
+
+function authHeaders(token) {
+  return {
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+    Cookie: `remember_token=${token}`,
+  };
 }
 
 async function forestRequest(method, path, body, token) {
@@ -156,11 +169,13 @@ async function forestRequest(method, path, body, token) {
       timeout: 20000,
     });
     if (!result.success) {
-      throw new Error(shortError(result.error || 'Node execution failed'));
+      throw requestError(shortError(result.error || 'Node execution failed'));
     }
     const response = result.result || {};
     if (!response.ok) {
-      throw new Error(`Forest API ${response.status}: ${apiError(response.data)}`);
+      throw requestError(
+        `Forest API ${method} ${path} ${response.status}: ${apiError(response.data)}`,
+      );
     }
     return response.data;
   }
@@ -168,19 +183,21 @@ async function forestRequest(method, path, body, token) {
   // Mobile/native can send headers through the host HTTP bridge; browsers
   // generally refuse to set Cookie themselves and should use the desktop app.
   if (typeof PluginAPI.request !== 'function') {
-    throw new Error('This Super Productivity version cannot make plugin HTTP requests');
+    throw requestError('This Super Productivity version cannot make plugin HTTP requests');
   }
-  return PluginAPI.request(url, {
-    method,
-    body: body ?? undefined,
-    headers: {
-      Accept: 'application/json',
-      'Content-Type': 'application/json',
-      Cookie: `remember_token=${token}`,
-      Origin: EXTENSION_ORIGIN,
-    },
-    timeout: 20000,
-  });
+  try {
+    return await PluginAPI.request(url, {
+      method,
+      body: body ?? undefined,
+      headers: authHeaders(token),
+      timeout: 20000,
+    });
+  } catch (error) {
+    const status = error?.status ?? error?.error?.status ?? 0;
+    throw requestError(
+      `Forest API ${method} ${path} ${status || ''}: ${shortError(error)}`.trim(),
+    );
+  }
 }
 
 async function testConnection(token) {
@@ -263,6 +280,64 @@ async function plantForTrackedTime(task, { manual = false } = {}) {
   }
 }
 
+let cleanupSettingsDialog = () => {};
+let treeLoadId = 0;
+
+function treeEntries(data, selectedGid) {
+  const entries = [];
+  const seen = new Set();
+  for (const item of Array.isArray(data) ? data : []) {
+    const gid = Number(item?.gid ?? item?.id);
+    if (!Number.isFinite(gid) || seen.has(gid)) continue;
+    seen.add(gid);
+    entries.push({ gid, title: String(item?.title ?? item?.name ?? `Tree ${gid}`) });
+  }
+  const selected = Number(selectedGid);
+  if (Number.isFinite(selected) && !seen.has(selected)) {
+    entries.unshift({ gid: selected, title: 'Current tree' });
+  }
+  if (entries.length === 0) {
+    entries.push({ gid: DEFAULT_TREE_TYPE_GID, title: 'Wishing Flower' });
+  }
+  return entries;
+}
+
+function setTreeOptions(data, selectedGid, status) {
+  const select = document.getElementById('forest-tree');
+  if (!select) return;
+  const entries = treeEntries(data, selectedGid);
+  select.replaceChildren(
+    ...entries.map(({ gid, title }) => {
+      const option = document.createElement('option');
+      option.value = String(gid);
+      option.textContent = `${title} (GID ${gid})`;
+      if (gid === Number(selectedGid)) option.selected = true;
+      return option;
+    }),
+  );
+  const hint = document.getElementById('forest-tree-hint');
+  if (hint) hint.textContent = status || `${entries.length} unlocked tree(s) loaded.`;
+}
+
+async function loadTreeOptions(token, selectedGid) {
+  const requestId = ++treeLoadId;
+  if (!token) {
+    setTreeOptions([], selectedGid, 'Enter your token above to load unlocked trees.');
+    return;
+  }
+  setTreeOptions([], selectedGid, 'Loading unlocked trees…');
+  try {
+    const trees = await forestRequest('GET', '/tree_types/unlocked', null, token);
+    if (requestId !== treeLoadId) return;
+    const count = Array.isArray(trees) ? trees.length : 0;
+    setTreeOptions(trees, selectedGid, `${count} unlocked tree(s) loaded.`);
+  } catch (error) {
+    if (requestId !== treeLoadId) return;
+    logError('Could not load unlocked trees:', error);
+    setTreeOptions([], selectedGid, `Could not load trees: ${shortError(error)}`);
+  }
+}
+
 function formValues() {
   const value = (id) => {
     const element = document.getElementById(id);
@@ -272,12 +347,15 @@ function formValues() {
     const element = document.getElementById(id);
     return !!element && !!element.checked;
   };
+  const customTree = value('forest-tree-custom');
   return {
     token: value('forest-token'),
     autoPlantOnComplete: checked('forest-auto'),
     minMinutes: clampInt(value('forest-min'), 1, 600, 1),
     tagId: clampInt(value('forest-tag'), 0, 100000, 0),
-    treeTypeGid: clampInt(value('forest-tree'), 1, 100000, DEFAULT_TREE_TYPE_GID),
+    treeTypeGid: customTree
+      ? clampInt(customTree, 0, 100000, DEFAULT_TREE_TYPE_GID)
+      : clampInt(value('forest-tree'), 0, 100000, DEFAULT_TREE_TYPE_GID),
     includeTaskTitle: checked('forest-title'),
   };
 }
@@ -307,17 +385,18 @@ async function saveForm() {
 }
 
 async function openSettings() {
+  cleanupSettingsDialog();
   await settingsReady;
   const token = (await getToken()) || '';
 
-  await PluginAPI.openDialog({
+  const dialogPromise = PluginAPI.openDialog({
     title: 'Forest integration',
     htmlContent: `
       <p>When a task is completed, plant a Forest tree for the time tracked on it.</p>
       <div class="field">
         <label for="forest-token">Remember token</label>
         <input id="forest-token" type="password" autocomplete="off" value="${escapeHtml(token)}" style="width: 100%" />
-        <p>Find <code>remember_token</code> in the cookies of a <code>/api/v1/plants</code> request from the Forest browser extension. It is stored on this device only. Leave blank to remove it.</p>
+        <p>Find <code>remember_token</code> in the cookies of a <code>/api/v1/plants</code> request from the Forest browser extension. It is sent as a <code>remember_token</code> cookie and stored on this device only. Leave blank to remove it.</p>
       </div>
       <div class="field">
         <label for="forest-min">Minimum new tracked time (minutes)</label>
@@ -328,9 +407,15 @@ async function openSettings() {
         <input id="forest-tag" type="number" min="0" max="100000" value="${settings.tagId}" />
       </div>
       <div class="field">
-        <label for="forest-tree">Tree type GID</label>
-        <input id="forest-tree" type="number" min="1" max="100000" value="${settings.treeTypeGid}" />
-        <p>Default ${DEFAULT_TREE_TYPE_GID} is Wishing Flower. Use an unlocked tree's GID from the Forest API.</p>
+        <label for="forest-tree">Unlocked tree</label>
+        <select id="forest-tree" style="width: 100%">
+          <option value="${settings.treeTypeGid}">Current tree (GID ${settings.treeTypeGid})</option>
+        </select>
+        <p id="forest-tree-hint">${token ? 'Loading unlocked trees…' : 'Enter your token above to load unlocked trees.'}</p>
+      </div>
+      <div class="field">
+        <label for="forest-tree-custom">Custom tree GID (optional override)</label>
+        <input id="forest-tree-custom" type="number" min="0" max="100000" placeholder="${DEFAULT_TREE_TYPE_GID}" />
       </div>
       <div class="field">
         <label for="forest-auto"><input id="forest-auto" type="checkbox" ${settings.autoPlantOnComplete ? 'checked' : ''} /> Plant automatically when a task is completed</label>
@@ -369,6 +454,34 @@ async function openSettings() {
       },
     ],
   });
+
+  // The dialog DOM is shared with plugin.js, so we can refresh the picker when
+  // the token changes without closing the dialog.
+  const onTokenChange = () => {
+    const tokenInput = document.getElementById('forest-token');
+    const select = document.getElementById('forest-tree');
+    void loadTreeOptions(
+      tokenInput ? String(tokenInput.value ?? '').trim() : '',
+      select ? select.value : settings.treeTypeGid,
+    );
+  };
+  const attach = () => {
+    const tokenInput = document.getElementById('forest-token');
+    if (tokenInput) tokenInput.addEventListener('change', onTokenChange);
+    void loadTreeOptions(token, settings.treeTypeGid);
+  };
+  cleanupSettingsDialog = () => {
+    const tokenInput = document.getElementById('forest-token');
+    if (tokenInput) tokenInput.removeEventListener('change', onTokenChange);
+    cleanupSettingsDialog = () => {};
+  };
+  setTimeout(attach, 0);
+
+  try {
+    await dialogPromise;
+  } finally {
+    cleanupSettingsDialog();
+  }
 }
 
 async function findTask(taskId) {
@@ -415,4 +528,10 @@ if (typeof PluginAPI.onReady === 'function') {
   PluginAPI.onReady(initialize);
 } else {
   initialize();
+}
+
+if (typeof PluginAPI.onUnload === 'function') {
+  PluginAPI.onUnload(() => {
+    cleanupSettingsDialog();
+  });
 }
