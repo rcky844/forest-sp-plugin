@@ -19,6 +19,7 @@ const REFRESH_TOKEN_SECRET = 'refreshToken';
 let accessToken = null;
 let refreshInFlight = null;
 const DEFAULT_TREE_TYPE_GID = 114; // Wishing Flower, as in forest-app_api
+const MAX_PLANT_MINUTES = 180;
 
 const DEFAULT_SETTINGS = {
   autoPlantOnComplete: true,
@@ -355,12 +356,31 @@ async function plantForTrackedTime(task, { manual = false } = {}) {
     const minutes = Math.max(1, Math.round(unsyncedMs / 60000));
     const doneOn = typeof task.doneOn === 'number' && task.doneOn > 0 ? task.doneOn : Date.now();
     const endTime = Math.min(doneOn, Date.now());
+    const plantCount = Math.ceil(minutes / MAX_PLANT_MINUTES);
+    let plantedMinutes = 0;
 
-    await forestRequest('POST', '/plants', buildPlant(minutes, endTime, task));
+    while (plantedMinutes < minutes) {
+      const duration = Math.min(MAX_PLANT_MINUTES, minutes - plantedMinutes);
+      const remainingMinutes = minutes - plantedMinutes - duration;
+      const chunkEndTime = endTime - remainingMinutes * 60000;
+      await forestRequest('POST', '/plants', buildPlant(duration, chunkEndTime, task));
+      plantedMinutes += duration;
+
+      // Save each completed chunk so a later failure resumes with only the
+      // unsynced remainder rather than planting successful chunks twice.
+      if (plantedMinutes < minutes) {
+        plants[task.id] = alreadySyncedMs + plantedMinutes * 60000;
+        await writePlants(plants);
+      }
+    }
 
     plants[task.id] = task.timeSpent;
     await writePlants(plants);
-    snack(`Planted a ${minutes}-minute Forest tree.`, 'SUCCESS');
+    if (plantCount === 1) {
+      snack(`Planted a ${minutes}-minute Forest tree.`, 'SUCCESS');
+    } else {
+      snack(`Planted ${plantCount} Forest trees (${minutes} minutes total).`, 'SUCCESS');
+    }
   } catch (error) {
     logError('Planting failed:', error);
     snack(`Forest sync failed: ${shortError(error)}`, 'ERROR');

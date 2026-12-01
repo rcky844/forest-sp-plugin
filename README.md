@@ -6,9 +6,9 @@ a task in Super Productivity. The request format follows the unofficial
 
 ## What it does
 
-- When a task is **completed**, the plugin plants a successful Forest tree whose
-  duration matches the task's tracked time (`task.timeSpent`, rounded to the
-  nearest minute).
+- When a task is **completed**, the plugin plants one or more successful Forest
+  trees for its tracked time (`task.timeSpent`, rounded to the nearest minute).
+  Each tree is capped at 180 minutes (3 hours), matching Forest's current limit.
 - If you complete the same task again after tracking more time, only the **newly
   tracked** time is planted, so repeated completions do not create duplicate
   trees. The last synced amount is kept in Super Productivity's synced plugin
