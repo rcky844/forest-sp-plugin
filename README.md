@@ -36,9 +36,9 @@ a task in Super Productivity. The request format follows the unofficial
 4. On the **desktop app**, allow the Node execution permission when prompted.
    Without this permission the plugin cannot make its HTTPS requests.
 5. Optional settings: minimum tracked minutes before a tree is planted (default
-   1), Forest tag ID (default `0`, no tag), the tree type picked from your
-   unlocked trees (default `114`, Wishing Flower), auto-plant on completion,
-   and including the task title in the tree note.
+   1), a Forest tag selected by name and ID (or `None`), the tree type picked
+   from your unlocked trees (default `114`, Wishing Flower), auto-plant on
+   completion, and including the task title in the tree note.
 
 Both credentials are stored with `PluginAPI.setSecret`, so they stay on that
 device and are not synced, exported or backed up. The plugin sends the
@@ -47,9 +47,11 @@ can fall back to OAuth Bearer auth using `refresh_token`. Short-lived OAuth
 access tokens are kept in memory and refreshed as needed. Other settings and
 last-synced amounts are synced with your Super Productivity data.
 
-The **Unlocked tree** dropdown is filled from
-`GET /api/v1/tree_types/unlocked`; changing either credential refreshes the
-list. A **Custom tree GID** field is available as an override.
+The **Forest tag** dropdown is filled from `GET /api/v1/tags`. Entries show
+`<name> (ID <tag_id>)`; deleted tags are marked `, deleted`. The selected
+`tag_id` is sent when planting. The **Unlocked tree** dropdown is filled from
+`GET /api/v1/tree_types/unlocked`; changing either credential refreshes both
+lists. A **Custom tree GID** field is available as an override.
 
 ## Platform notes
 

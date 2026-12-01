@@ -371,6 +371,7 @@ async function plantForTrackedTime(task, { manual = false } = {}) {
 
 let cleanupSettingsDialog = () => {};
 let treeLoadId = 0;
+let tagLoadId = 0;
 
 function treeEntries(data, selectedGid) {
   const entries = [];
@@ -406,6 +407,66 @@ function setTreeOptions(data, selectedGid, status) {
   );
   const hint = document.getElementById('forest-tree-hint');
   if (hint) hint.textContent = status || `${entries.length} unlocked tree(s) loaded.`;
+}
+
+function tagEntries(data, selectedTagId) {
+  const entries = [{ tagId: 0, title: 'None', deleted: false }];
+  const seen = new Set([0]);
+  for (const item of Array.isArray(data?.tags) ? data.tags : []) {
+    const tagId = Number(item?.tag_id);
+    if (!Number.isSafeInteger(tagId) || tagId <= 0 || seen.has(tagId)) continue;
+    seen.add(tagId);
+    entries.push({
+      tagId,
+      title: String(item?.title ?? `Tag ${tagId}`),
+      deleted: item?.deleted === true,
+    });
+  }
+  const selected = Number(selectedTagId);
+  if (Number.isSafeInteger(selected) && selected > 0 && !seen.has(selected)) {
+    entries.unshift({ tagId: selected, title: 'Current tag', deleted: false });
+  }
+  return entries;
+}
+
+function setTagOptions(data, selectedTagId, status) {
+  const select = document.getElementById('forest-tag');
+  if (!select) return;
+  const entries = tagEntries(data, selectedTagId);
+  select.replaceChildren(
+    ...entries.map(({ tagId, title, deleted }) => {
+      const option = document.createElement('option');
+      option.value = String(tagId);
+      option.textContent = `${title} (ID ${tagId}${deleted ? ', deleted' : ''})`;
+      if (tagId === Number(selectedTagId)) option.selected = true;
+      return option;
+    }),
+  );
+  const hint = document.getElementById('forest-tag-hint');
+  if (hint) hint.textContent = status || `${entries.length - 1} Forest tag(s) loaded.`;
+}
+
+async function loadTagOptions(credentials, selectedTagId) {
+  const requestId = ++tagLoadId;
+  if (!credentials?.rememberToken && !credentials?.refreshToken) {
+    setTagOptions(null, selectedTagId, 'Enter a Forest token above to load tags.');
+    return;
+  }
+  setTagOptions(null, selectedTagId, 'Loading Forest tags…');
+  try {
+    const result = await forestRequest('GET', '/tags', null, credentials);
+    if (requestId !== tagLoadId) return;
+    const tags = Array.isArray(result?.tags) ? result.tags : [];
+    const count = tags.filter((item) => {
+      const tagId = Number(item?.tag_id);
+      return Number.isSafeInteger(tagId) && tagId > 0;
+    }).length;
+    setTagOptions(result, selectedTagId, `${count} Forest tag(s) loaded.`);
+  } catch (error) {
+    if (requestId !== tagLoadId) return;
+    logError('Could not load Forest tags:', error);
+    setTagOptions(null, selectedTagId, `Could not load tags: ${shortError(error)}`);
+  }
 }
 
 async function loadTreeOptions(credentials, selectedGid) {
@@ -509,8 +570,11 @@ async function openSettings() {
         <input id="forest-min" type="number" min="1" max="600" value="${settings.minMinutes}" />
       </div>
       <div class="field">
-        <label for="forest-tag">Forest tag ID (0 = none)</label>
-        <input id="forest-tag" type="number" min="0" max="100000" value="${settings.tagId}" />
+        <label for="forest-tag">Forest tag</label>
+        <select id="forest-tag" style="width: 100%">
+          <option value="${settings.tagId}">Loading Forest tags…</option>
+        </select>
+        <p id="forest-tag-hint">${rememberToken || refreshToken ? 'Loading Forest tags…' : 'Enter a Forest token above to load tags.'}</p>
       </div>
       <div class="field">
         <label for="forest-tree">Unlocked tree</label>
@@ -570,12 +634,18 @@ async function openSettings() {
     const rememberInput = document.getElementById('forest-remember-token');
     const refreshInput = document.getElementById('forest-refresh-token');
     const select = document.getElementById('forest-tree');
+    const tagSelect = document.getElementById('forest-tag');
+    const credentials = {
+      rememberToken: rememberInput ? String(rememberInput.value ?? '').trim() : '',
+      refreshToken: refreshInput ? String(refreshInput.value ?? '').trim() : '',
+    };
     void loadTreeOptions(
-      {
-        rememberToken: rememberInput ? String(rememberInput.value ?? '').trim() : '',
-        refreshToken: refreshInput ? String(refreshInput.value ?? '').trim() : '',
-      },
+      credentials,
       select ? select.value : settings.treeTypeGid,
+    );
+    void loadTagOptions(
+      credentials,
+      tagSelect ? tagSelect.value : settings.tagId,
     );
   };
   const attach = () => {
@@ -583,7 +653,9 @@ async function openSettings() {
     const refreshInput = document.getElementById('forest-refresh-token');
     if (rememberInput) rememberInput.addEventListener('change', onTokenChange);
     if (refreshInput) refreshInput.addEventListener('change', onTokenChange);
-    void loadTreeOptions({ rememberToken, refreshToken }, settings.treeTypeGid);
+    const credentials = { rememberToken, refreshToken };
+    void loadTreeOptions(credentials, settings.treeTypeGid);
+    void loadTagOptions(credentials, settings.tagId);
   };
   cleanupSettingsDialog = () => {
     const rememberInput = document.getElementById('forest-remember-token');
