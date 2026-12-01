@@ -1,8 +1,8 @@
 // Super Productivity <-> Forest time sync.
 //
-// Mirrors forest-app_api/forest_app/client.py: the same unofficial Forest
-// endpoints, request body and remember_token cookie, implemented with the
-// PluginAPI so it can run inside Super Productivity.
+// Uses the Forest API with OAuth Bearer access tokens, refreshed through the
+// token endpoint. Requests run through PluginAPI so the integration can run
+// inside Super Productivity.
 //
 // Flow: a parent task is tracked in Super Productivity -> the task is
 // completed -> a Forest tree is planted for the time tracked on that task.
@@ -10,9 +10,14 @@
 // last sync. Subtasks are not synced; only their parent task is.
 
 const FOREST_API = 'https://c88fef96.forestapp.cc/api/v1';
+const FOREST_AUTH = 'https://auth.seekrtech.com';
 const SETTINGS_KEY = 'settings';
 const PLANTS_KEY = 'plants';
-const TOKEN_SECRET = 'rememberToken';
+const REFRESH_TOKEN_SECRET = 'refreshToken';
+const LEGACY_TOKEN_SECRET = 'rememberToken';
+
+let accessToken = null;
+let refreshInFlight = null;
 const DEFAULT_TREE_TYPE_GID = 114; // Wishing Flower, as in forest-app_api
 
 const DEFAULT_SETTINGS = {
@@ -93,27 +98,21 @@ function writePlants(plants) {
   return PluginAPI.persistDataSynced(JSON.stringify(plants), PLANTS_KEY);
 }
 
-const getToken = () =>
+const getRefreshToken = () =>
   typeof PluginAPI.getSecret === 'function'
-    ? PluginAPI.getSecret(TOKEN_SECRET)
+    ? PluginAPI.getSecret(REFRESH_TOKEN_SECRET)
     : Promise.resolve(null);
 
-// Node's HTTP client is used on desktop: the host deliberately strips auth
-// headers from renderer requests, while the Forest API authenticates with the
-// remember_token cookie. `require('https')` also makes the host run this in a
-// spawned Node process.
+// Desktop uses Node because the host may strip Authorization headers from
+// renderer requests. All requests use standard Bearer-token OAuth auth.
 const NODE_REQUEST = `
-  const [url, method, token, body] = args;
+  const [url, method, headers, body] = args;
   const https = require('https');
   return new Promise((resolve, reject) => {
     const payload = body == null ? null : JSON.stringify(body);
-    const headers = {
-      Accept: 'application/json',
-      'Content-Type': 'application/json',
-      Cookie: 'remember_token=' + token
-    };
-    if (payload !== null) headers['Content-Length'] = Buffer.byteLength(payload);
-    const req = https.request(url, { method: method, headers: headers }, (res) => {
+    const requestHeaders = Object.assign({}, headers);
+    if (payload !== null) requestHeaders['Content-Length'] = Buffer.byteLength(payload);
+    const req = https.request(url, { method: method, headers: requestHeaders }, (res) => {
       let text = '';
       res.setEncoding('utf8');
       res.on('data', (chunk) => { text += chunk; });
@@ -147,26 +146,25 @@ function apiError(data) {
   return 'no response body';
 }
 
-function requestError(message) {
-  return new Error(message);
+function requestError(message, status = 0) {
+  const error = new Error(message);
+  error.status = status;
+  return error;
 }
 
-function authHeaders(token) {
+function bearerHeaders(token) {
   return {
     Accept: 'application/json',
     'Content-Type': 'application/json',
-    Cookie: `remember_token=${token}`,
+    Authorization: `Bearer ${token}`,
   };
 }
 
-async function forestRequest(method, path, body, token) {
-  const url = FOREST_API + path;
-
-  // Desktop: renderer requests cannot carry the auth cookie, so use Node.
+async function requestJson(url, method, body, headers) {
   if (PluginAPI.cfg?.platform === 'desktop' && typeof PluginAPI.executeNodeScript === 'function') {
     const result = await PluginAPI.executeNodeScript({
       script: NODE_REQUEST,
-      args: [url, method, token, body ?? null],
+      args: [url, method, headers, body ?? null],
       timeout: 20000,
     });
     if (!result.success) {
@@ -175,14 +173,13 @@ async function forestRequest(method, path, body, token) {
     const response = result.result || {};
     if (!response.ok) {
       throw requestError(
-        `Forest API ${method} ${path} ${response.status}: ${apiError(response.data)}`,
+        `HTTP ${response.status}: ${apiError(response.data)}`,
+        response.status,
       );
     }
     return response.data;
   }
 
-  // Mobile/native can send headers through the host HTTP bridge; browsers
-  // generally refuse to set Cookie themselves and should use the desktop app.
   if (typeof PluginAPI.request !== 'function') {
     throw requestError('This Super Productivity version cannot make plugin HTTP requests');
   }
@@ -190,19 +187,56 @@ async function forestRequest(method, path, body, token) {
     return await PluginAPI.request(url, {
       method,
       body: body ?? undefined,
-      headers: authHeaders(token),
+      headers,
       timeout: 20000,
     });
   } catch (error) {
     const status = error?.status ?? error?.error?.status ?? 0;
-    throw requestError(
-      `Forest API ${method} ${path} ${status || ''}: ${shortError(error)}`.trim(),
-    );
+    throw requestError(`HTTP ${status || ''}: ${shortError(error)}`.trim(), status);
   }
 }
 
-async function testConnection(token) {
-  const plants = await forestRequest('GET', '/plants', null, token);
+async function refreshAccessToken(refreshToken) {
+  if (refreshInFlight) return refreshInFlight;
+  refreshInFlight = (async () => {
+    const data = await requestJson(
+      `${FOREST_AUTH}/oauth/tokens`,
+      'POST',
+      { grant_type: 'refresh_token', refresh_token: refreshToken },
+      { Accept: 'application/json', 'Content-Type': 'application/json' },
+    );
+    if (!data || typeof data.access_token !== 'string' || !data.access_token) {
+      throw requestError('Forest OAuth did not return an access token');
+    }
+    accessToken = data.access_token;
+    return accessToken;
+  })().finally(() => {
+    refreshInFlight = null;
+  });
+  return refreshInFlight;
+}
+
+async function resolveAccessToken(refreshTokenOverride, forceRefresh = false) {
+  if (!forceRefresh && !refreshTokenOverride && accessToken) return accessToken;
+  const refreshToken = refreshTokenOverride || (await getRefreshToken());
+  if (!refreshToken) throw requestError('Enter a Forest OAuth refresh token in plugin settings');
+  return refreshAccessToken(refreshToken);
+}
+
+async function forestRequest(method, path, body, refreshTokenOverride) {
+  const url = FOREST_API + path;
+  let token = await resolveAccessToken(refreshTokenOverride);
+  try {
+    return await requestJson(url, method, body, bearerHeaders(token));
+  } catch (error) {
+    if (error.status !== 401 && error.status !== 403) throw error;
+    token = await resolveAccessToken(refreshTokenOverride, true);
+    return requestJson(url, method, body, bearerHeaders(token));
+  }
+}
+
+async function testConnection(refreshToken) {
+  const plants = await forestRequest('GET', '/plants', null, refreshToken);
   if (!Array.isArray(plants) && !plants) {
     throw new Error('Unexpected response from Forest');
   }
@@ -250,9 +284,9 @@ async function plantForTrackedTime(task, { manual = false } = {}) {
     return;
   }
 
-  const token = await getToken();
-  if (!token) {
-    snack('Open Forest settings and enter your remember token first.', 'WARNING');
+  const refreshToken = await getRefreshToken();
+  if (!refreshToken) {
+    snack('Open Forest settings and enter your Forest OAuth refresh token first.', 'WARNING');
     return;
   }
 
@@ -277,7 +311,7 @@ async function plantForTrackedTime(task, { manual = false } = {}) {
     const doneOn = typeof task.doneOn === 'number' && task.doneOn > 0 ? task.doneOn : Date.now();
     const endTime = Math.min(doneOn, Date.now());
 
-    await forestRequest('POST', '/plants', buildPlant(minutes, endTime, task), token);
+    await forestRequest('POST', '/plants', buildPlant(minutes, endTime, task));
 
     plants[task.id] = task.timeSpent;
     await writePlants(plants);
@@ -329,15 +363,15 @@ function setTreeOptions(data, selectedGid, status) {
   if (hint) hint.textContent = status || `${entries.length} unlocked tree(s) loaded.`;
 }
 
-async function loadTreeOptions(token, selectedGid) {
+async function loadTreeOptions(refreshToken, selectedGid) {
   const requestId = ++treeLoadId;
-  if (!token) {
-    setTreeOptions([], selectedGid, 'Enter your token above to load unlocked trees.');
+  if (!refreshToken) {
+    setTreeOptions([], selectedGid, 'Enter your refresh token above to load unlocked trees.');
     return;
   }
   setTreeOptions([], selectedGid, 'Loading unlocked trees…');
   try {
-    const trees = await forestRequest('GET', '/tree_types/unlocked', null, token);
+    const trees = await forestRequest('GET', '/tree_types/unlocked', null, refreshToken);
     if (requestId !== treeLoadId) return;
     const count = Array.isArray(trees) ? trees.length : 0;
     setTreeOptions(trees, selectedGid, `${count} unlocked tree(s) loaded.`);
@@ -359,7 +393,7 @@ function formValues() {
   };
   const customTree = value('forest-tree-custom');
   return {
-    token: value('forest-token'),
+    refreshToken: value('forest-refresh-token'),
     autoPlantOnComplete: checked('forest-auto'),
     minMinutes: clampInt(value('forest-min'), 1, 600, 1),
     tagId: clampInt(value('forest-tag'), 0, 100000, 0),
@@ -374,14 +408,19 @@ async function saveForm() {
   const values = formValues();
   await settingsReady;
 
-  if (values.token) {
+  if (values.refreshToken) {
     if (typeof PluginAPI.setSecret !== 'function') {
       throw new Error('This Super Productivity version cannot store secrets');
     }
-    await PluginAPI.setSecret(TOKEN_SECRET, values.token);
+    await PluginAPI.setSecret(REFRESH_TOKEN_SECRET, values.refreshToken);
   } else if (typeof PluginAPI.deleteSecret === 'function') {
-    await PluginAPI.deleteSecret(TOKEN_SECRET);
+    await PluginAPI.deleteSecret(REFRESH_TOKEN_SECRET);
+    accessToken = null;
   }
+  if (typeof PluginAPI.deleteSecret === 'function') {
+    await PluginAPI.deleteSecret(LEGACY_TOKEN_SECRET);
+  }
+  accessToken = null;
 
   settings = {
     autoPlantOnComplete: values.autoPlantOnComplete,
@@ -397,16 +436,16 @@ async function saveForm() {
 async function openSettings() {
   cleanupSettingsDialog();
   await settingsReady;
-  const token = (await getToken()) || '';
+  const refreshToken = (await getRefreshToken()) || '';
 
   const dialogPromise = PluginAPI.openDialog({
     title: 'Forest integration',
     htmlContent: `
       <p>When a task is completed, plant a Forest tree for the time tracked on it.</p>
       <div class="field">
-        <label for="forest-token">Remember token</label>
-        <input id="forest-token" type="password" autocomplete="off" value="${escapeHtml(token)}" style="width: 100%" />
-        <p>Find <code>remember_token</code> in the cookies of a <code>/api/v1/plants</code> request from the Forest browser extension. It is sent as a <code>remember_token</code> cookie and stored on this device only. Leave blank to remove it.</p>
+        <label for="forest-refresh-token">Forest OAuth refresh token</label>
+        <input id="forest-refresh-token" type="password" autocomplete="off" value="${escapeHtml(refreshToken)}" style="width: 100%" />
+        <p>Forest now uses OAuth Bearer access tokens; the old <code>remember_token</code> cookie is not supported. Enter a refresh token obtained through a supported Forest sign-in flow. It is stored on this device only. Leave blank to remove it.</p>
       </div>
       <div class="field">
         <label for="forest-min">Minimum new tracked time (minutes)</label>
@@ -421,7 +460,7 @@ async function openSettings() {
         <select id="forest-tree" style="width: 100%">
           <option value="${settings.treeTypeGid}">Current tree (GID ${settings.treeTypeGid})</option>
         </select>
-        <p id="forest-tree-hint">${token ? 'Loading unlocked trees…' : 'Enter your token above to load unlocked trees.'}</p>
+        <p id="forest-tree-hint">${refreshToken ? 'Loading unlocked trees…' : 'Enter your refresh token above to load unlocked trees.'}</p>
       </div>
       <div class="field">
         <label for="forest-tree-custom">Custom tree GID (optional override)</label>
@@ -439,9 +478,9 @@ async function openSettings() {
       {
         label: 'Test connection',
         onClick: async () => {
-          const entered = formValues().token;
+          const entered = formValues().refreshToken;
           try {
-            await testConnection(entered || (await getToken()) || '');
+            await testConnection(entered || (await getRefreshToken()) || '');
             snack('Forest connection works.', 'SUCCESS');
           } catch (error) {
             logError('Connection test failed:', error);
@@ -468,7 +507,7 @@ async function openSettings() {
   // The dialog DOM is shared with plugin.js, so we can refresh the picker when
   // the token changes without closing the dialog.
   const onTokenChange = () => {
-    const tokenInput = document.getElementById('forest-token');
+    const tokenInput = document.getElementById('forest-refresh-token');
     const select = document.getElementById('forest-tree');
     void loadTreeOptions(
       tokenInput ? String(tokenInput.value ?? '').trim() : '',
@@ -476,12 +515,12 @@ async function openSettings() {
     );
   };
   const attach = () => {
-    const tokenInput = document.getElementById('forest-token');
+    const tokenInput = document.getElementById('forest-refresh-token');
     if (tokenInput) tokenInput.addEventListener('change', onTokenChange);
-    void loadTreeOptions(token, settings.treeTypeGid);
+    void loadTreeOptions(refreshToken, settings.treeTypeGid);
   };
   cleanupSettingsDialog = () => {
-    const tokenInput = document.getElementById('forest-token');
+    const tokenInput = document.getElementById('forest-refresh-token');
     if (tokenInput) tokenInput.removeEventListener('change', onTokenChange);
     cleanupSettingsDialog = () => {};
   };

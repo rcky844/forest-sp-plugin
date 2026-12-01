@@ -27,41 +27,35 @@ a task in Super Productivity. The request format follows the unofficial
    `plugin.zip`.
 2. In Super Productivity: **Settings → Plugins → Choose Plugin File**, then
    select `plugin.zip`.
-3. Click the **park** button in the app header and enter your Forest
-   `remember_token`:
-   - Install the [Forest browser extension](https://chromewebstore.google.com/detail/forest-stay-focused-be-pre/kjacjjdnoddnpbbcjilcajfhhbdhkpgk)
-     and log in.
-   - Open DevTools → Network, plant a tree in the extension, and inspect a
-     request to `https://c88fef96.forestapp.cc/api/v1/plants`.
-   - Copy the `remember_token` cookie value into the plugin settings.
-   - Use **Test connection** to check it.
+3. Click the **park** button in the app header and enter a Forest OAuth refresh
+   token, then select **Test connection**. This plugin does not provide a
+   Forest sign-in window or issue OAuth credentials; use only a refresh token
+   made available to you through a supported Forest sign-in/integration flow.
+   The old `remember_token` cookie is not accepted by the current API.
 4. On the **desktop app**, allow the Node execution permission when prompted.
-   The Forest API authenticates with a cookie, and Super Productivity strips
-   cookies from normal renderer requests; Node performs those requests instead.
-   Without this permission the plugin loads but cannot reach Forest.
+   Without this permission the plugin cannot make its HTTPS requests.
 5. Optional settings: minimum tracked minutes before a tree is planted (default
    1), Forest tag ID (default `0`, no tag), the tree type picked from your
    unlocked trees (default `114`, Wishing Flower), auto-plant on completion,
    and including the task title in the tree note.
 
-The token is stored with `PluginAPI.setSecret`, so it stays on that device and
-is not synced, exported or backed up. Enter it again on each device. The other
-settings and the last-synced amounts are synced with your Super Productivity
-data. Requests send the token as a `remember_token` cookie, matching the Python
-client.
+The refresh token is stored with `PluginAPI.setSecret`, so it stays on that
+device and is not synced, exported or backed up. Short-lived access tokens are
+kept in memory and refreshed through Forest's OAuth token endpoint. Enter the
+refresh token again on each device. Other settings and last-synced amounts are
+synced with your Super Productivity data.
 
 The **Unlocked tree** dropdown is filled from
-`GET /api/v1/tree_types/unlocked` using the token in the settings dialog;
-changing the token refreshes the list. A **Custom tree GID** field is available
-as an override.
+`GET /api/v1/tree_types/unlocked`; changing the refresh token refreshes the
+list. A **Custom tree GID** field is available as an override.
 
 ## Platform notes
 
-- **Desktop** is the recommended platform (Node handles the auth cookie).
-- **Mobile/native** uses the plugin HTTP bridge, which can send headers
-  natively; this depends on the platform's HTTP implementation.
-- The **web app** cannot reliably set a `Cookie` header from JavaScript, so
-  Forest API calls are likely to fail there. Use the desktop app instead.
+- **Desktop** is the recommended platform (Node handles HTTPS requests).
+- **Mobile/native** uses the plugin HTTP bridge; this depends on the platform's
+  support for OAuth and Bearer authorization headers.
+- The **web app** may block these cross-origin requests. Use the desktop app if
+  the web app's HTTP bridge cannot reach Forest.
 
 Forest's API is unofficial and may change. This plugin is not affiliated with
 or endorsed by Seekrtech.

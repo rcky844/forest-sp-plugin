@@ -19,11 +19,11 @@
     "http",
     "nodeExecution"
   ],
-  "allowedHosts": ["c88fef96.forestapp.cc"],
+  "allowedHosts": ["c88fef96.forestapp.cc", "auth.seekrtech.com"],
   "dataSharing": [
     {
       "recipient": "Forest (Seekrtech)",
-      "hosts": ["c88fef96.forestapp.cc"],
+      "hosts": ["c88fef96.forestapp.cc", "auth.seekrtech.com"],
       "data": ["credentials", "timeTracked", "taskTitles"]
     }
   ],
