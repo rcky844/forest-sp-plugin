@@ -2,7 +2,7 @@
 
 Plants a tree in [Forest](https://www.forestapp.cc/) for the time you tracked on
 a task in Super Productivity. The request format follows the unofficial
-[`forest-app_api`](forest-app_api) client in this repository.
+[`forest-app_api`](https://github.com/firesmasher231/forest-app_api) client in this repository.
 
 ## What it does
 
