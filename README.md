@@ -27,11 +27,12 @@ a task in Super Productivity. The request format follows the unofficial
    `plugin.zip`.
 2. In Super Productivity: **Settings → Plugins → Choose Plugin File**, then
    select `plugin.zip`.
-3. Click the **park** button in the app header and enter a Forest OAuth refresh
-   token, then select **Test connection**. This plugin does not provide a
-   Forest sign-in window or issue OAuth credentials; use only a refresh token
-   made available to you through a supported Forest sign-in/integration flow.
-   The old `remember_token` cookie is not accepted by the current API.
+3. Click the **park** button in the app header. Enter a Forest `remember_token`
+   if available; this is the preferred auth path. An OAuth refresh token can
+   also be configured as a fallback. Select **Test connection** to check it.
+   This plugin does not provide a Forest sign-in window or issue OAuth
+   credentials, so use only a refresh token made available through a supported
+   Forest sign-in/integration flow.
 4. On the **desktop app**, allow the Node execution permission when prompted.
    Without this permission the plugin cannot make its HTTPS requests.
 5. Optional settings: minimum tracked minutes before a tree is planted (default
@@ -39,21 +40,22 @@ a task in Super Productivity. The request format follows the unofficial
    unlocked trees (default `114`, Wishing Flower), auto-plant on completion,
    and including the task title in the tree note.
 
-The refresh token is stored with `PluginAPI.setSecret`, so it stays on that
-device and is not synced, exported or backed up. Short-lived access tokens are
-kept in memory and refreshed through Forest's OAuth token endpoint. Enter the
-refresh token again on each device. Other settings and last-synced amounts are
-synced with your Super Productivity data.
+Both credentials are stored with `PluginAPI.setSecret`, so they stay on that
+device and are not synced, exported or backed up. The plugin sends the
+`remember_token` as a cookie when configured; if that request is rejected, it
+can fall back to OAuth Bearer auth using `refresh_token`. Short-lived OAuth
+access tokens are kept in memory and refreshed as needed. Other settings and
+last-synced amounts are synced with your Super Productivity data.
 
 The **Unlocked tree** dropdown is filled from
-`GET /api/v1/tree_types/unlocked`; changing the refresh token refreshes the
+`GET /api/v1/tree_types/unlocked`; changing either credential refreshes the
 list. A **Custom tree GID** field is available as an override.
 
 ## Platform notes
 
 - **Desktop** is the recommended platform (Node handles HTTPS requests).
 - **Mobile/native** uses the plugin HTTP bridge; this depends on the platform's
-  support for OAuth and Bearer authorization headers.
+  support for cookie and Authorization headers.
 - The **web app** may block these cross-origin requests. Use the desktop app if
   the web app's HTTP bridge cannot reach Forest.
 
